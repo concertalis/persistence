@@ -1,0 +1,22 @@
+# Persistence
+
+> Persistence is a Go transaction runner and database/sql adapter set for PostgreSQL and SQLite, with no mandatory ORM. The current release is v0.1.0.
+
+Requires Go 1.27 or later. The root module imports only the standard library; the SQLite and PostgreSQL adapters live in separate modules.
+
+## Use
+
+Import `github.com/concertalis/persistence` for the transaction runner: `NewRunner`, `Runner.Run`, `Runner.RunValue`, `Runner.IsConflict`, `Tx.Savepoint`, `WithObserver` and the `Querier`, `Beginner` and `Dialect` interfaces. Transactions are always explicit callback arguments. A cancelled transaction returns its context error and cause, an unknown commit result wraps `ErrCommit`, a failed savepoint rollback loses the whole transaction, and a transaction the database ended by itself returns `ErrTxLost`.
+
+The `conformance` package checks an adapter against commit, rollback, savepoints, cancellation, refused options, read-only and isolation behaviour, ignored statement errors, savepoint and write timeouts and conflict detection. Import `github.com/concertalis/persistence/sqlite` for `Open`, `OpenMemory` and `Dialect`, or `github.com/concertalis/persistence/postgres` for `Open` and `Dialect`. Runnable examples live in `sqlite/example_test.go` and run with `go test ./...`.
+
+## Limits
+
+No migrations, repositories, query builder, ORM, automatic retries, after-commit callbacks, staffetta SQL queue or intelligence descriptors. The runner does not hide statement errors a callback ignores: SQLite may commit other rows while PostgreSQL aborts.
+
+## Docs
+
+- [Home](https://concertalis.github.io/persistence/): documentation home.
+- [Public contract ADR](https://concertalis.github.io/persistence/adr/0001-public-contract/): accepted API and decisions.
+- [Backends](https://concertalis.github.io/persistence/backends/): tested differences between SQLite and PostgreSQL.
+- [Glossary](https://concertalis.github.io/persistence/glossary/): terms used by the project.

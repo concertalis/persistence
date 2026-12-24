@@ -314,3 +314,145 @@ func TestCancellationReportsContextOnceOnEveryPath(t *testing.T) {
 		})
 	}
 }
+
+func assertJoinedErrorKept(t *testing.T, err, joined error, parts ...error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("error is nil, want joined error")
+	}
+	if !errors.Is(err, joined) {
+		t.Errorf("error %v does not satisfy errors.Is(err, joined)", err)
+	}
+	for _, part := range parts {
+		if !errors.Is(err, part) {
+			t.Errorf("error %v does not satisfy errors.Is for part %v", err, part)
+		}
+		if got := strings.Count(err.Error(), part.Error()); got != 1 {
+			t.Errorf("part %q appears %d times in %q, want once", part.Error(), got, err.Error())
+		}
+	}
+	if got := strings.Count(err.Error(), joined.Error()); got != 1 {
+		t.Errorf("joined error appears %d times in %q, want once", got, err.Error())
+	}
+}
+
+func TestCallerJoinedErrorsKeepIdentity(t *testing.T) {
+	t.Parallel()
+	first := errors.New("first-joined-part")
+	second := errors.New("second-joined-part")
+
+	t.Run("returned", func(t *testing.T) {
+		t.Parallel()
+		joined := errors.Join(first, second)
+		fake, db := newFakeDB(t)
+		runner := newTestRunner(t, db, nil)
+		err := runner.Run(context.Background(), sql.TxOptions{}, func(context.Context, *Tx) error {
+			return joined
+		})
+		assertJoinedErrorKept(t, err, joined, first, second)
+		waitFakeRollback(t, fake)
+		_, _, commits, rollbacks := fake.snapshot()
+		if commits != 0 || rollbacks != 1 {
+			t.Fatalf("commits=%d rollbacks=%d, want 0,1", commits, rollbacks)
+		}
+		assertFakeRunUsable(t, runner)
+	})
+
+	t.Run("in_savepoint", func(t *testing.T) {
+		t.Parallel()
+		joined := errors.Join(first, second)
+		fake, db := newFakeDB(t)
+		runner := newTestRunner(t, db, nil)
+		var saveErr error
+		err := runner.Run(context.Background(), sql.TxOptions{}, func(callbackCtx context.Context, tx *Tx) error {
+			saveErr = tx.Savepoint(callbackCtx, func(context.Context, *Tx) error {
+				return joined
+			})
+			return saveErr
+		})
+		assertJoinedErrorKept(t, saveErr, joined, first, second)
+		assertJoinedErrorKept(t, err, joined, first, second)
+		waitFakeRollback(t, fake)
+		_, _, commits, rollbacks := fake.snapshot()
+		if commits != 0 || rollbacks != 1 {
+			t.Fatalf("commits=%d rollbacks=%d, want 0,1", commits, rollbacks)
+		}
+		assertFakeRunUsable(t, runner)
+	})
+
+	t.Run("after_cancellation", func(t *testing.T) {
+		t.Parallel()
+		joined := errors.Join(first, second)
+		fake, db := newFakeDB(t)
+		runner := newTestRunner(t, db, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		err := runner.Run(ctx, sql.TxOptions{}, func(context.Context, *Tx) error {
+			cancel()
+			return joined
+		})
+		assertJoinedErrorKept(t, err, joined, first, second)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error %v does not satisfy errors.Is(err, context.Canceled)", err)
+		}
+		if got := strings.Count(err.Error(), context.Canceled.Error()); got != 1 {
+			t.Errorf("context error appears %d times in %q, want once", got, err.Error())
+		}
+		waitFakeRollback(t, fake)
+		_, _, commits, rollbacks := fake.snapshot()
+		if commits != 0 || rollbacks != 1 {
+			t.Fatalf("commits=%d rollbacks=%d, want 0,1", commits, rollbacks)
+		}
+		assertFakeRunUsable(t, runner)
+	})
+
+	t.Run("as_cancellation_cause", func(t *testing.T) {
+		t.Parallel()
+		joined := errors.Join(first, second)
+		fake, db := newFakeDB(t)
+		runner := newTestRunner(t, db, nil)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(joined)
+		err := runner.Run(ctx, sql.TxOptions{}, func(context.Context, *Tx) error {
+			t.Error("callback ran after cancellation before start")
+			return nil
+		})
+		assertJoinedErrorKept(t, err, joined, first, second)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error %v does not satisfy errors.Is(err, context.Canceled)", err)
+		}
+		if got := strings.Count(err.Error(), context.Canceled.Error()); got != 1 {
+			t.Errorf("context error appears %d times in %q, want once", got, err.Error())
+		}
+		_, begins, commits, rollbacks := fake.snapshot()
+		if begins != 0 || commits != 0 || rollbacks != 0 {
+			t.Fatalf("begins=%d commits=%d rollbacks=%d, want 0,0,0", begins, commits, rollbacks)
+		}
+		assertFakeRunUsable(t, runner)
+	})
+
+	t.Run("contains_cancellation_cause", func(t *testing.T) {
+		t.Parallel()
+		cause := errors.New("cancel-cause-marker")
+		joined := errors.Join(cause, second)
+		fake, db := newFakeDB(t)
+		runner := newTestRunner(t, db, nil)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		err := runner.Run(ctx, sql.TxOptions{}, func(context.Context, *Tx) error {
+			cancel(cause)
+			return joined
+		})
+		assertJoinedErrorKept(t, err, joined, cause, second)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error %v does not satisfy errors.Is(err, context.Canceled)", err)
+		}
+		if got := strings.Count(err.Error(), context.Canceled.Error()); got != 1 {
+			t.Errorf("context error appears %d times in %q, want once", got, err.Error())
+		}
+		waitFakeRollback(t, fake)
+		_, _, commits, rollbacks := fake.snapshot()
+		if commits != 0 || rollbacks != 1 {
+			t.Fatalf("commits=%d rollbacks=%d, want 0,1", commits, rollbacks)
+		}
+		assertFakeRunUsable(t, runner)
+	})
+}

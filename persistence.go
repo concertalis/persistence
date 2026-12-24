@@ -128,7 +128,28 @@ func joinContext(ctx context.Context, errs ...error) error {
 	return joinErrors(errs...)
 }
 
-var joinErrorType = reflect.TypeOf(errors.Join(errors.New("")))
+// joinedError is the join made by this package. Keeping it private lets
+// joinErrors take apart only joins made here and leaves a caller's joined
+// errors whole.
+type joinedError struct {
+	errs []error
+}
+
+func (e *joinedError) Error() string {
+	var text strings.Builder
+	for _, err := range e.errs {
+		if err == nil {
+			continue
+		}
+		if text.Len() > 0 {
+			text.WriteByte('\n')
+		}
+		text.WriteString(err.Error())
+	}
+	return text.String()
+}
+
+func (e *joinedError) Unwrap() []error { return e.errs }
 
 // joinErrors joins errors like errors.Join, flattening joins already made here
 // and leaving out an error that an earlier one already carries. Comparing
@@ -153,20 +174,22 @@ func joinErrors(errs ...error) error {
 		kept = append(kept, err)
 		out = kept
 	}
-	return errors.Join(out...)
+	if len(out) == 0 {
+		return nil
+	}
+	return &joinedError{errs: out}
 }
 
 func appendErrorLeaves(out *[]error, err error) {
 	if err == nil {
 		return
 	}
-	if reflect.TypeOf(err) == joinErrorType {
-		if joined, ok := err.(interface{ Unwrap() []error }); ok {
-			for _, child := range joined.Unwrap() {
-				appendErrorLeaves(out, child)
-			}
-			return
+	//nolint:errorlint // Flatten only the joins this package made, not wrapped ones.
+	if joined, ok := err.(*joinedError); ok {
+		for _, child := range joined.errs {
+			appendErrorLeaves(out, child)
 		}
+		return
 	}
 	*out = append(*out, err)
 }

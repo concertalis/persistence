@@ -277,3 +277,122 @@ func (t *cancelCommitTx) Commit() error {
 	t.cancel()
 	return t.Tx.Commit()
 }
+
+func assertSQLiteJoinedErrorKept(t *testing.T, err, joined error, parts ...error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("error is nil, want joined error")
+	}
+	if !errors.Is(err, joined) {
+		t.Errorf("error %v does not satisfy errors.Is(err, joined)", err)
+	}
+	for _, part := range parts {
+		if !errors.Is(err, part) {
+			t.Errorf("error %v does not satisfy errors.Is for part %v", err, part)
+		}
+		if got := strings.Count(err.Error(), part.Error()); got != 1 {
+			t.Errorf("part %q appears %d times in %q, want once", part.Error(), got, err.Error())
+		}
+	}
+	if got := strings.Count(err.Error(), joined.Error()); got != 1 {
+		t.Errorf("joined error appears %d times in %q, want once", got, err.Error())
+	}
+}
+
+func TestCallerJoinedErrorsKeepIdentity(t *testing.T) {
+	first := errors.New("first-joined-part")
+	second := errors.New("second-joined-part")
+
+	t.Run("returned", func(t *testing.T) {
+		joined := errors.Join(first, second)
+		db, runner := openLostTest(t)
+		err := runner.Run(context.Background(), sql.TxOptions{}, func(callbackCtx context.Context, tx *persistence.Tx) error {
+			if insertErr := insertID(callbackCtx, tx, 1); insertErr != nil {
+				return insertErr
+			}
+			return joined
+		})
+		assertSQLiteJoinedErrorKept(t, err, joined, first, second)
+		assertSQLiteRowsRolledBackAndUsable(t, db, runner, false)
+	})
+
+	t.Run("in_savepoint", func(t *testing.T) {
+		joined := errors.Join(first, second)
+		db, runner := openLostTest(t)
+		var saveErr error
+		err := runner.Run(context.Background(), sql.TxOptions{}, func(callbackCtx context.Context, tx *persistence.Tx) error {
+			saveErr = tx.Savepoint(callbackCtx, func(innerCtx context.Context, inner *persistence.Tx) error {
+				if insertErr := insertID(innerCtx, inner, 1); insertErr != nil {
+					return insertErr
+				}
+				return joined
+			})
+			return saveErr
+		})
+		assertSQLiteJoinedErrorKept(t, saveErr, joined, first, second)
+		assertSQLiteJoinedErrorKept(t, err, joined, first, second)
+		assertSQLiteRowsRolledBackAndUsable(t, db, runner, false)
+	})
+
+	t.Run("after_cancellation", func(t *testing.T) {
+		joined := errors.Join(first, second)
+		db, runner := openLostTest(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		err := runner.Run(ctx, sql.TxOptions{}, func(callbackCtx context.Context, tx *persistence.Tx) error {
+			if insertErr := insertID(callbackCtx, tx, 1); insertErr != nil {
+				return insertErr
+			}
+			cancel()
+			return joined
+		})
+		assertSQLiteJoinedErrorKept(t, err, joined, first, second)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error %v does not satisfy errors.Is(err, context.Canceled)", err)
+		}
+		if got := strings.Count(err.Error(), context.Canceled.Error()); got != 1 {
+			t.Errorf("context error appears %d times in %q, want once", got, err.Error())
+		}
+		assertSQLiteRowsRolledBackAndUsable(t, db, runner, false)
+	})
+
+	t.Run("as_cancellation_cause", func(t *testing.T) {
+		joined := errors.Join(first, second)
+		db, runner := openLostTest(t)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(joined)
+		err := runner.Run(ctx, sql.TxOptions{}, func(context.Context, *persistence.Tx) error {
+			t.Error("callback ran after cancellation before start")
+			return nil
+		})
+		assertSQLiteJoinedErrorKept(t, err, joined, first, second)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error %v does not satisfy errors.Is(err, context.Canceled)", err)
+		}
+		if got := strings.Count(err.Error(), context.Canceled.Error()); got != 1 {
+			t.Errorf("context error appears %d times in %q, want once", got, err.Error())
+		}
+		assertSQLiteRowsRolledBackAndUsable(t, db, runner, false)
+	})
+
+	t.Run("contains_cancellation_cause", func(t *testing.T) {
+		cause := errors.New("cancel-cause-marker")
+		joined := errors.Join(cause, second)
+		db, runner := openLostTest(t)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		err := runner.Run(ctx, sql.TxOptions{}, func(callbackCtx context.Context, tx *persistence.Tx) error {
+			if insertErr := insertID(callbackCtx, tx, 1); insertErr != nil {
+				return insertErr
+			}
+			cancel(cause)
+			return joined
+		})
+		assertSQLiteJoinedErrorKept(t, err, joined, cause, second)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error %v does not satisfy errors.Is(err, context.Canceled)", err)
+		}
+		if got := strings.Count(err.Error(), context.Canceled.Error()); got != 1 {
+			t.Errorf("context error appears %d times in %q, want once", got, err.Error())
+		}
+		assertSQLiteRowsRolledBackAndUsable(t, db, runner, false)
+	})
+}

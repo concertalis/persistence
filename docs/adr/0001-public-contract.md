@@ -70,8 +70,8 @@ github.com/concertalis/persistence/postgres
 The plan and `SCAFFOLDING.md` called the directory `adapters/`; the accepted
 ADR 0003 wins. Each adapter module requires
 `github.com/concertalis/persistence v0.1.0` and uses
-`replace github.com/concertalis/persistence => ../` for local builds until
-publication. The replace has no effect for people who install the modules.
+`replace github.com/concertalis/persistence => ../` for local builds. The
+replace has no effect for people who install the modules.
 The SQLite driver is `modernc.org/sqlite` because it needs no C compiler and
 so works on Linux, macOS and Windows. The PostgreSQL driver is
 `github.com/jackc/pgx/v5/stdlib`.
@@ -223,7 +223,7 @@ Snapshot and Serializable levels, refuses WriteCommitted and Linearizable, and
 allows `ReadOnly`. `IsConflict` matches SQLSTATE `40001` and `40P01`; it is
 false for `23505` and `25P02`. Both modules require Go 1.27 and the root
 module through `replace github.com/concertalis/persistence => ../` for local
-builds until publication.
+builds. The replace has no effect for people who install the modules.
 
 ### 2.2 Conformance exported API
 

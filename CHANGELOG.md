@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Cancelled transactions no longer panic when the cancellation cause is an
+  error that cannot be compared, such as an error holding a slice. `Run` and
+  `Savepoint` return the context error and its cause once on every path, keep
+  driver errors reachable, and `errors.As` finds causes of every type.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

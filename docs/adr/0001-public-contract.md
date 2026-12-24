@@ -69,7 +69,7 @@ github.com/concertalis/persistence/postgres
 
 The plan and `SCAFFOLDING.md` called the directory `adapters/`; the accepted
 ADR 0003 wins. Each adapter module requires
-`github.com/concertalis/persistence v0.1.0` and uses
+`github.com/concertalis/persistence v0.1.1` and uses
 `replace github.com/concertalis/persistence => ../` for local builds. The
 replace has no effect for people who install the modules.
 The SQLite driver is `modernc.org/sqlite` because it needs no C compiler and

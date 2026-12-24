@@ -3,7 +3,7 @@ module github.com/concertalis/persistence/sqlite
 go 1.27
 
 require (
-	github.com/concertalis/persistence v0.1.0
+	github.com/concertalis/persistence v0.1.1
 	modernc.org/sqlite v1.64.0
 )
 

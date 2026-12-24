@@ -3,7 +3,7 @@
 Transaction runner and `database/sql` adapters for PostgreSQL and SQLite,
 with no mandatory ORM.
 
-> **Status: v0.1.0.** The transaction runner, savepoints, the conformance suite
+> **Status: v0.1.1.** The transaction runner, savepoints, the conformance suite
 > and the SQLite and PostgreSQL adapters work today. There are no migrations,
 > repositories, query builder or ORM.
 >

@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
-	"slices"
+	"strings"
 	"time"
 )
 
@@ -125,14 +125,137 @@ func joinContext(ctx context.Context, errs ...error) error {
 	if ctx != nil && ctx.Err() != nil {
 		errs = append(errs, ctx.Err(), context.Cause(ctx))
 	}
-	out := make([]error, 0, len(errs))
+	return joinErrors(errs...)
+}
+
+var joinErrorType = reflect.TypeOf(errors.Join(errors.New("")))
+
+// joinErrors joins errors like errors.Join, flattening joins already made here
+// and leaving out an error that an earlier one already carries. Comparing
+// error values never panics when a type is comparable but its value is not.
+func joinErrors(errs ...error) error {
+	flat := make([]error, 0, len(errs))
 	for _, err := range errs {
-		if err == nil || slices.ContainsFunc(out, func(earlier error) bool { return errors.Is(earlier, err) }) {
+		appendErrorLeaves(&flat, err)
+	}
+	out := make([]error, 0, len(flat))
+	for _, err := range flat {
+		if containsError(out, err) {
 			continue
 		}
-		out = append(out, err)
+		kept := make([]error, 0, len(out)+1)
+		for _, earlier := range out {
+			if errorContains(err, earlier) && strings.Contains(err.Error(), earlier.Error()) {
+				continue
+			}
+			kept = append(kept, earlier)
+		}
+		kept = append(kept, err)
+		out = kept
 	}
 	return errors.Join(out...)
+}
+
+func appendErrorLeaves(out *[]error, err error) {
+	if err == nil {
+		return
+	}
+	if reflect.TypeOf(err) == joinErrorType {
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, child := range joined.Unwrap() {
+				appendErrorLeaves(out, child)
+			}
+			return
+		}
+	}
+	*out = append(*out, err)
+}
+
+func containsError(list []error, target error) bool {
+	for _, err := range list {
+		if errorContains(err, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func errorContains(err, target error) bool {
+	if err == nil || target == nil {
+		return false
+	}
+	if sameError(err, target) {
+		return true
+	}
+	//nolint:errorlint // Inspect and walk the error tree like errors.Is does.
+	switch x := err.(type) {
+	case interface{ Unwrap() error }:
+		return errorContains(x.Unwrap(), target)
+	case interface{ Unwrap() []error }:
+		for _, child := range x.Unwrap() {
+			if errorContains(child, target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameError reports whether a and b are the same error value without panicking
+// on values that cannot be compared with ==. For uncomparable values it checks
+// identity, never text or contents.
+func sameError(a, b error) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return sameErrorValue(reflect.ValueOf(a), reflect.ValueOf(b))
+}
+
+func sameErrorValue(a, b reflect.Value) bool {
+	if !a.IsValid() || !b.IsValid() {
+		return !a.IsValid() && !b.IsValid()
+	}
+	if a.Type() != b.Type() {
+		return false
+	}
+	if a.Comparable() && b.Comparable() {
+		return a.Equal(b)
+	}
+	switch a.Kind() {
+	case reflect.Interface:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() && b.IsNil()
+		}
+		return sameErrorValue(a.Elem(), b.Elem())
+	case reflect.Slice:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() && b.IsNil()
+		}
+		return a.Pointer() == b.Pointer() && a.Len() == b.Len() && a.Cap() == b.Cap()
+	case reflect.Map:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() && b.IsNil()
+		}
+		return a.Pointer() == b.Pointer()
+	case reflect.Func:
+		return a.IsNil() && b.IsNil()
+	case reflect.Struct:
+		for index := range a.NumField() {
+			if !sameErrorValue(a.Field(index), b.Field(index)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		for index := range a.Len() {
+			if !sameErrorValue(a.Index(index), b.Index(index)) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // isNilValue reports whether v is nil, including a nil pointer or function

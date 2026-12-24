@@ -110,13 +110,13 @@ func (t *Tx) finishFailedSavepoint(child *Tx, name string, depth int, start time
 		_, releaseErr = s.sqlTx.ExecContext(outerCtx, "RELEASE SAVEPOINT "+name)
 	}
 	t.opMu.Unlock()
-	broken := errors.Join(rollbackErr, releaseErr)
+	broken := joinErrors(rollbackErr, releaseErr)
 	if broken != nil {
 		if cause != nil {
-			broken = errors.Join(cause, broken)
+			broken = joinErrors(cause, broken)
 		}
 		s.mu.Lock()
-		s.broken = errors.Join(s.broken, broken)
+		s.broken = joinErrors(s.broken, broken)
 		s.openDepth = t.depth
 		s.mu.Unlock()
 	} else {

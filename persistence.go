@@ -38,11 +38,12 @@ type Dialect interface {
 	// an error the runner only rolls tx back, and that rollback must work. An
 	// adapter whose database refuses statements after such a failure returns
 	// nil.
-	CheckTransaction(ctx context.Context, tx Querier) error
+	CheckTransaction(ctx context.Context, tx *sql.Tx) error
 }
 
 // ErrCommit reports that a commit failed and the transaction outcome is
-// unknown: the data may or may not have been saved.
+// unknown: the data may or may not have been saved. ErrCommit alone does not
+// make retrying safe.
 var ErrCommit = errors.New("persistence: commit failed; transaction outcome unknown")
 
 // ErrTxClosed reports that a transaction handle is closed or busy with an open
@@ -128,16 +129,16 @@ func joinContext(ctx context.Context, errs ...error) error {
 	return joinErrors(errs...)
 }
 
-// joinedError is the join made by this package. Keeping it private lets
-// joinErrors take apart only joins made here and leaves a caller's joined
-// errors whole.
+// joinedError preserves the original error tree for matching and uses
+// deduplicated parts for display.
 type joinedError struct {
-	errs []error
+	errs  []error
+	parts []error
 }
 
 func (e *joinedError) Error() string {
 	var text strings.Builder
-	for _, err := range e.errs {
+	for _, err := range e.parts {
 		if err == nil {
 			continue
 		}
@@ -151,13 +152,22 @@ func (e *joinedError) Error() string {
 
 func (e *joinedError) Unwrap() []error { return e.errs }
 
-// joinErrors joins errors like errors.Join, flattening joins already made here
-// and leaving out an error that an earlier one already carries. Comparing
-// error values never panics when a type is comparable but its value is not.
+// joinErrors joins errors like errors.Join. When rendering the result, it
+// expands only our own joins and omits causes that are already displayed.
 func joinErrors(errs ...error) error {
+	tree := make([]error, 0, len(errs))
 	flat := make([]error, 0, len(errs))
 	for _, err := range errs {
-		appendErrorLeaves(&flat, err)
+		if err == nil || containsError(tree, err) {
+			continue
+		}
+		tree = append(tree, err)
+		//nolint:errorlint // Only joins made here have separate display parts.
+		if joined, ok := err.(*joinedError); ok {
+			flat = append(flat, joined.parts...)
+		} else {
+			flat = append(flat, err)
+		}
 	}
 	out := make([]error, 0, len(flat))
 	for _, err := range flat {
@@ -177,21 +187,7 @@ func joinErrors(errs ...error) error {
 	if len(out) == 0 {
 		return nil
 	}
-	return &joinedError{errs: out}
-}
-
-func appendErrorLeaves(out *[]error, err error) {
-	if err == nil {
-		return
-	}
-	//nolint:errorlint // Flatten only the joins this package made, not wrapped ones.
-	if joined, ok := err.(*joinedError); ok {
-		for _, child := range joined.errs {
-			appendErrorLeaves(out, child)
-		}
-		return
-	}
-	*out = append(*out, err)
+	return &joinedError{errs: tree, parts: out}
 }
 
 func containsError(list []error, target error) bool {

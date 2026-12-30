@@ -69,7 +69,7 @@ github.com/concertalis/persistence/postgres
 
 The plan and `SCAFFOLDING.md` called the directory `adapters/`; the accepted
 ADR 0003 wins. Each adapter module requires
-`github.com/concertalis/persistence v0.1.1` and uses
+`github.com/concertalis/persistence v0.2.0` and uses
 `replace github.com/concertalis/persistence => ../` for local builds. The
 replace has no effect for people who install the modules.
 The SQLite driver is `modernc.org/sqlite` because it needs no C compiler and
@@ -268,12 +268,7 @@ an upgrade. That is not a breaking change of this contract.
   `errors.Join`. A rollback that returns `sql.ErrTxDone` because
   `database/sql` already rolled back is not reported.
 - **Cancellation.** When the context has ended, the returned error satisfies
-  `errors.Is(err, ctx.Err())` and carries `context.Cause(ctx)`; if the cause
-  differs from `ctx.Err()` both are joined. This is checked before and after
-  commit, because `database/sql` returns only `sql.ErrTxDone` from a commit on
-  a cancelled transaction. If the context ended after the callback returned
-  `nil`, the runner rolls back instead of committing and returns the context
-  error and cause.
+  `errors.Is(err, ctx.Err())` and carries `context.Cause(ctx)` on failure; if the cause differs from `ctx.Err()` both are joined. The runner checks before attempting commit and checks again on commit failure. If the context has ended before the commit attempt, the runner rolls back. A driver-confirmed commit returns success.
 - **Commit failures.** A commit error is joined with `ErrCommit`, whose
   documentation says the data may have been saved. The exception is
   `sql.ErrTxDone` on a context that has ended: the transaction was already
@@ -380,9 +375,7 @@ The commit-after-cancel row was observed again during implementation with
 `modernc.org/sqlite` v1.64.0 and `pgx` v5.13.0: when the driver's `Commit`
 runs after the context is cancelled, the driver returns the context error;
 when `database/sql`'s automatic rollback wins the race first, `Commit` returns
-`sql.ErrTxDone`. The runner checks the context before and after commit, so its
-caller receives an error satisfying `errors.Is(err, ctx.Err())` and carrying
-`context.Cause(ctx)` in either case.
+`sql.ErrTxDone`. In either failure case the caller receives an error satisfying `errors.Is(err, ctx.Err())` and carrying `context.Cause(ctx)`. A successful commit stays successful if the context ends during it.
 
 ## Specification examples
 
@@ -406,3 +399,14 @@ code replaces it.
   effects is never run twice silently.
 - A failed savepoint rollback makes the lost transaction visible on every
   later use instead of hiding it.
+
+## Amendment: cancellation, commit outcomes and adapter startup
+
+**Status:** Accepted
+
+- Check the transaction context before and after a state probe. An ended transaction refuses new statements and savepoints, even with a detached call context. The error carries the transaction's context error and cause; a known closed or lost handle keeps its existing error. Rollback remains available.
+- A statement that starts just before the cancellation can still run, and is rolled back with the transaction. On SQLite, a successful probe means a transaction is open; `database/sql` either refuses work once rollback claims the handle or waits for admitted work before rolling back. This keeps that work out of autocommit. The guarantee assumes sequential use of the handle and no application-issued transaction-control SQL.
+- A confirmed commit is success. Retry decisions need more evidence than `ErrCommit`, because that error leaves the outcome unknown. `RunValue` still returns zero on every error, including a failed commit.
+- Start observers run inside the rollback guard. The original callback error remains reachable through the error tree, including a returned savepoint error. The runner does not print a cause twice when joining errors. Cancellation does not hide a closed or lost error from `Scan`, and option refusal keeps any cancellation already present without checking out a connection.
+- `Dialect.CheckTransaction` now takes `*sql.Tx` instead of `Querier`, so a probe must use the transaction's pinned connection. Third-party dialects need the new signature. Both adapters add `OpenContext`; `Open` keeps its default startup context.
+- A dialect that declares read-only support must complete a read and then refuse an insert, with the insert error still reachable from `Run`. A failure to begin or read no longer satisfies the conformance check.

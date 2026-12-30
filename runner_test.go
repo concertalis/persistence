@@ -290,6 +290,37 @@ func TestRunRollsBackOnGoexit(t *testing.T) {
 	}
 }
 
+type exitingObserver EventKind
+
+func (e exitingObserver) Observe(obs Observation) {
+	if obs.Event == EventKind(e) {
+		runtime.Goexit()
+	}
+}
+
+func TestTransactionStartObserverGoexitRollsBack(t *testing.T) {
+	t.Parallel()
+	fake, db := newFakeDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runner := newTestRunner(t, db, nil, WithObserver(exitingObserver(EventTransactionStart)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = runner.Run(ctx, sql.TxOptions{}, func(context.Context, *Tx) error {
+			t.Error("callback ran after observer exited")
+			return nil
+		})
+	}()
+	<-done
+	_, begins, commits, rollbacks := fake.snapshot()
+	if begins != 1 || commits != 0 || rollbacks != 1 {
+		t.Errorf("begins=%d commits=%d rollbacks=%d, want 1,0,1", begins, commits, rollbacks)
+	}
+	cancel()
+	waitFakeRollback(t, fake)
+}
+
 func TestRunIgnoresErrTxDoneFromRollbackAlreadyDone(t *testing.T) {
 	t.Parallel()
 	fake, db := newFakeDB(t)
@@ -473,6 +504,47 @@ func TestCommitErrorAfterContextEndedKeepsContextCause(t *testing.T) {
 	}
 }
 
+func TestConfirmedCommitSucceedsDespiteCancellation(t *testing.T) {
+	t.Parallel()
+	fake, db := newFakeDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake.setCommitHook(func() error { cancel(); return nil })
+	err := newTestRunner(t, db, nil).Run(ctx, sql.TxOptions{}, func(context.Context, *Tx) error { return nil })
+	if err != nil || ctx.Err() == nil {
+		t.Errorf("Run = %v, context error = %v; want success despite cancellation", err, ctx.Err())
+	}
+}
+
+func TestRunValueReturnsZeroOnCommitFailure(t *testing.T) {
+	t.Parallel()
+	fake, db := newFakeDB(t)
+	failed := errors.New("commit failed")
+	fake.setCommitHook(func() error { return failed })
+	value, err := newTestRunner(t, db, nil).RunValue(t.Context(), sql.TxOptions{}, func(context.Context, *Tx) (int, error) {
+		return 42, nil
+	})
+	if value != 0 || !errors.Is(err, ErrCommit) || !errors.Is(err, failed) {
+		t.Errorf("RunValue = %d, %v; want zero, ErrCommit and driver error", value, err)
+	}
+}
+
+func TestRunRefusedOptionsKeepCancellation(t *testing.T) {
+	t.Parallel()
+	fake, db := newFakeDB(t)
+	refused := errors.New("options refused")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(errors.New("shutdown"))
+	err := newTestRunner(t, db, &fakeDialect{checkErr: refused}).Run(ctx, sql.TxOptions{}, func(context.Context, *Tx) error {
+		t.Error("callback ran after refused options")
+		return nil
+	})
+	assertContextError(t, err, ctx)
+	if _, begins, _, _ := fake.snapshot(); begins != 0 || !errors.Is(err, refused) {
+		t.Errorf("begins = %d, error = %v; want no begin and the option error", begins, err)
+	}
+}
+
 func TestRunCheckOptionsBeforeBegin(t *testing.T) {
 	t.Parallel()
 	fake, db := newFakeDB(t)
@@ -536,7 +608,8 @@ func TestTxAfterRunReturnsErrorsAndNeverPanics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	if _, err := captured.ExecContext(ctx, "INSERT 2"); !errors.Is(err, ErrTxClosed) {
 		t.Errorf("ExecContext after Run = %v, want ErrTxClosed", err)
 	}

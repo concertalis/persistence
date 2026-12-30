@@ -371,15 +371,17 @@ func checkReadOnly(t *testing.T, open OpenFunc, dialect persistence.Dialect, beh
 		if err := dialect.CheckOptions(sql.TxOptions{ReadOnly: true}); err != nil {
 			t.Fatalf("CheckOptions(ReadOnly) = %v, want nil", err)
 		}
+		var insertErr error
 		err := runner.Run(ctx, sql.TxOptions{ReadOnly: true}, func(callbackCtx context.Context, tx *persistence.Tx) error {
 			var count int
 			if queryErr := tx.QueryRowContext(callbackCtx, "SELECT COUNT(*) FROM conformance_items").Scan(&count); queryErr != nil {
 				return queryErr
 			}
-			return insertItem(callbackCtx, tx, 1)
+			insertErr = insertItem(callbackCtx, tx, 1)
+			return insertErr
 		})
-		if err == nil {
-			t.Fatal("insert in a read-only transaction succeeded")
+		if insertErr == nil || !errors.Is(err, insertErr) {
+			t.Fatalf("read-only Run = %v, insert = %v; want a refused insert after a successful read and its error returned by Run", err, insertErr)
 		}
 		assertIDs(t, readIDs(t, db, ctx))
 		return

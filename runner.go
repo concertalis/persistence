@@ -34,9 +34,11 @@ func NewRunner(db Beginner, d Dialect, opts ...Option) (*Runner, error) {
 	return &Runner{db: db, dialect: d, observer: config.observer}, nil
 }
 
-// Run runs fn in a transaction with the given options. It commits only when fn
-// returns nil and the context has not ended. Otherwise it rolls back and
-// returns the error, joining a rollback error and any context error and cause.
+// Run runs fn in a transaction with the given options. It attempts to commit
+// only when fn returns nil and the context has not ended. A confirmed commit
+// returns nil even if cancellation arrives during the commit. If fn fails or
+// the context ends before commit, Run rolls back and returns the error,
+// joining a rollback error and any context error and cause.
 // A panic in fn is re-panicked with its original value after rollback, and
 // runtime.Goexit rolls back before the goroutine exits.
 //
@@ -47,8 +49,8 @@ func NewRunner(db Beginner, d Dialect, opts ...Option) (*Runner, error) {
 // The runner executes statements with the callback's context and *Tx. It does
 // not return statement errors that the callback ignores: SQLite may commit the
 // other rows, while PostgreSQL aborts and refuses to commit. When the database
-// has ended the transaction by itself, every later statement and Run return
-// ErrTxLost and nothing is saved.
+// has ended the transaction by itself, later statements are refused and Run
+// returns ErrTxLost if the transaction context is still live.
 func (r *Runner) Run(ctx context.Context, options sql.TxOptions, fn func(context.Context, *Tx) error) error {
 	if r == nil {
 		return errNilRunner
@@ -66,6 +68,9 @@ func (r *Runner) Run(ctx context.Context, options sql.TxOptions, fn func(context
 		return errNilDialect
 	}
 	if err := r.dialect.CheckOptions(options); err != nil {
+		if ctx.Err() != nil {
+			return joinContext(ctx, err)
+		}
 		return err
 	}
 	if ctx.Err() != nil {
@@ -78,7 +83,6 @@ func (r *Runner) Run(ctx context.Context, options sql.TxOptions, fn func(context
 	}
 	state := &txState{sqlTx: sqlTx, ctx: ctx, dialect: r.dialect, observer: r.observer}
 	root := &Tx{state: state}
-	r.observe(Observation{Event: EventTransactionStart, ErrorKind: ErrorNone, Depth: 0})
 	var callbackErr error
 	returned := false
 	func() {
@@ -99,6 +103,7 @@ func (r *Runner) Run(ctx context.Context, options sql.TxOptions, fn func(context
 				panic(recovered)
 			}
 		}()
+		r.observe(Observation{Event: EventTransactionStart, ErrorKind: ErrorNone, Depth: 0})
 		callbackErr = fn(ctx, root)
 		returned = true
 	}()

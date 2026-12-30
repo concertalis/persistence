@@ -32,7 +32,7 @@ type config struct {
 	hasMaxIdle bool
 }
 
-// Option configures a database opened by Open or OpenMemory.
+// Option configures a database opened by Open, OpenContext or OpenMemory.
 type Option func(*config) error
 
 // WithMaxOpenConns sets the maximum number of open connections. The value
@@ -66,6 +66,15 @@ func WithMaxIdleConns(n int) Option {
 // are escaped and never change a connection setting. Open refuses ":memory:",
 // for which OpenMemory exists, and a path with a NUL character.
 func Open(path string, opts ...Option) (*sql.DB, error) {
+	return OpenContext(context.Background(), path, opts...)
+}
+
+// OpenContext is Open with a caller-provided context for the initial ping.
+// The driver may finish opening a file before reporting cancellation.
+func OpenContext(ctx context.Context, path string, opts ...Option) (*sql.DB, error) {
+	if ctx == nil {
+		return nil, errors.New("sqlite: nil context")
+	}
 	if path == "" {
 		return nil, errors.New("sqlite: empty database path")
 	}
@@ -79,7 +88,7 @@ func Open(path string, opts ...Option) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openDSN(fileDSN(path, true, true), cfg, false)
+	return openDSN(ctx, fileDSN(path, true, true), cfg, false)
 }
 
 // OpenMemory opens a new empty in-memory SQLite database. Every call creates a
@@ -90,7 +99,7 @@ func OpenMemory(opts ...Option) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openDSN(memoryDSN(), cfg, true)
+	return openDSN(context.Background(), memoryDSN(), cfg, true)
 }
 
 // Dialect returns the SQLite dialect for persistence.NewRunner.
@@ -125,7 +134,7 @@ func (sqliteDialect) IsConflict(err error) bool {
 // database/sql has no way to ask, so it tries to begin another transaction:
 // SQLite refuses that with SQLITE_ERROR while one is open. When it works, the
 // first one is gone, and the new empty one is left for the runner to roll back.
-func (sqliteDialect) CheckTransaction(ctx context.Context, tx persistence.Querier) error {
+func (sqliteDialect) CheckTransaction(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "BEGIN")
 	if err == nil {
 		return errors.New("sqlite: the database rolled back the transaction after a failed statement")
@@ -155,7 +164,7 @@ func applyOptions(opts []Option) (config, error) {
 	return cfg, nil
 }
 
-func openDSN(dsn string, cfg config, single bool) (*sql.DB, error) {
+func openDSN(ctx context.Context, dsn string, cfg config, single bool) (*sql.DB, error) {
 	connector, err := modernsqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, err
@@ -172,7 +181,11 @@ func openDSN(dsn string, cfg config, single bool) (*sql.DB, error) {
 			db.SetMaxIdleConns(cfg.maxIdle)
 		}
 	}
-	if err := db.PingContext(context.Background()); err != nil {
+	err = db.PingContext(ctx)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}

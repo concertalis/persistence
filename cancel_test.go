@@ -371,6 +371,7 @@ func TestCallerJoinedErrorsKeepIdentity(t *testing.T) {
 			return saveErr
 		})
 		assertJoinedErrorKept(t, saveErr, joined, first, second)
+		assertJoinedErrorKept(t, err, saveErr, first, second)
 		assertJoinedErrorKept(t, err, joined, first, second)
 		waitFakeRollback(t, fake)
 		_, _, commits, rollbacks := fake.snapshot()

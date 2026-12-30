@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math/rand/v2"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/concertalis/persistence"
@@ -120,6 +122,77 @@ func TestLostTransactionKeepsNothing(t *testing.T) {
 				t.Errorf("next Run on the same connection: %v", err)
 			}
 		})
+	}
+}
+
+func TestCanceledLostTransactionCannotWriteInAutocommit(t *testing.T) {
+	t.Parallel()
+	db, runner := openLostTest(t)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("stop transaction")
+	var late error
+	err := runner.Run(ctx, sql.TxOptions{}, func(ctx context.Context, tx *persistence.Tx) error {
+		if err := insertID(ctx, tx, 1); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tx.ExecContext(ctx, loseTransaction)
+		if err == nil {
+			t.Fatal("duplicate insert succeeded")
+		}
+		cancel(cause)
+		late = insertID(context.WithoutCancel(ctx), tx, 2)
+		return err
+	})
+	if !errors.Is(err, cause) || !errors.Is(late, cause) {
+		t.Errorf("Run = %v, late insert = %v; both must carry %v", err, late, cause)
+	}
+	if ids := readItemIDs(t, db); len(ids) != 0 {
+		t.Errorf("saved IDs = %v, want none", ids)
+	}
+}
+
+func TestCancellationRacingLostTransactionCannotWriteInAutocommit(t *testing.T) {
+	t.Parallel()
+	db, runner := openLostTest(t)
+	cause := errors.New("stop transaction")
+	for round := range 200 {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		err := runner.Run(ctx, sql.TxOptions{}, func(ctx context.Context, tx *persistence.Tx) error {
+			if err := insertID(ctx, tx, 1); err != nil {
+				return err
+			}
+			_, duplicate := tx.ExecContext(ctx, loseTransaction)
+			if duplicate == nil {
+				t.Fatal("duplicate insert succeeded")
+			}
+			start, done := make(chan struct{}), make(chan struct{})
+			go func() {
+				<-start
+				for range rand.IntN(8) {
+					runtime.Gosched()
+				}
+				cancel(cause)
+				close(done)
+			}()
+			close(start)
+			for range rand.IntN(8) {
+				runtime.Gosched()
+			}
+			late := insertID(context.WithoutCancel(ctx), tx, 2)
+			<-done
+			if !errors.Is(late, cause) && !errors.Is(late, persistence.ErrTxLost) {
+				t.Errorf("round %d: late insert = %v, want cancellation cause or ErrTxLost", round, late)
+			}
+			return duplicate
+		})
+		cancel(nil)
+		if !errors.Is(err, cause) {
+			t.Fatalf("round %d: Run = %v, want cancellation cause", round, err)
+		}
+		if ids := readItemIDs(t, db); len(ids) != 0 {
+			t.Fatalf("round %d: saved IDs = %v, want none", round, ids)
+		}
 	}
 }
 

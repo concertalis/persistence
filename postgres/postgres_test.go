@@ -28,6 +28,30 @@ func requirePostgres(t *testing.T) string {
 	return dsn
 }
 
+func TestOpenContextCanceled(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	db, err := OpenContext(ctx, "host=127.0.0.1 port=1 user=postgres dbname=persistence sslmode=disable")
+	if db != nil {
+		_ = db.Close()
+		t.Fatal("OpenContext returned a database after cancellation")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("OpenContext = %v, want context.Canceled", err)
+	}
+}
+
+func TestNumberedParameters(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t, requirePostgres(t))
+	var a, b, c int
+	err := db.QueryRowContext(t.Context(), "SELECT CAST($2 AS INTEGER), CAST($1 AS INTEGER), CAST($2 AS INTEGER)", 4, 8).Scan(&a, &b, &c)
+	if err != nil || a != 8 || b != 4 || c != 8 {
+		t.Errorf("Scan = (%d, %d, %d), %v; want (8, 4, 8)", a, b, c, err)
+	}
+}
+
 func openTestDB(t *testing.T, dsn string, opts ...Option) *sql.DB {
 	t.Helper()
 	db, err := Open(dsn, opts...)

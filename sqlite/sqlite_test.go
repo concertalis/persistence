@@ -22,6 +22,38 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+func TestOpenContextCanceled(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "canceled.db")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	db, err := OpenContext(ctx, path)
+	if db != nil {
+		_ = db.Close()
+		t.Fatal("OpenContext returned a database after cancellation")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("OpenContext = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Stat = %v, want no database file", err)
+	}
+}
+
+func TestNumberedParameters(t *testing.T) {
+	t.Parallel()
+	db, err := OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var a, b, c int
+	err = db.QueryRowContext(t.Context(), "SELECT CAST($2 AS INTEGER), CAST($1 AS INTEGER), CAST($2 AS INTEGER)", 4, 8).Scan(&a, &b, &c)
+	if err != nil || a != 8 || b != 4 || c != 8 {
+		t.Errorf("Scan = (%d, %d, %d), %v; want (8, 4, 8)", a, b, c, err)
+	}
+}
+
 func pragmaInt(t *testing.T, q rowQuerier, pragma string) int {
 	t.Helper()
 	var value int

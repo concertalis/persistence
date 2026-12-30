@@ -49,6 +49,7 @@ func (t *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 	result, err := t.state.sqlTx.ExecContext(ctx, query, args...)
 	if err != nil {
 		t.state.markSuspect()
+		err = t.state.statementError(err)
 	}
 	return result, err
 }
@@ -65,11 +66,15 @@ func (t *Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql.
 	}
 	t.state.markSuspect()
 	//nolint:sqlclosecheck // the caller owns and closes the returned rows.
-	return t.state.sqlTx.QueryContext(ctx, query, args...)
+	rows, err := t.state.sqlTx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, t.state.statementError(err)
+	}
+	return rows, nil
 }
 
 // QueryRowContext runs a query returning one row. When the transaction handle
-// is closed or busy, the returned row's Scan reports that error.
+// is unusable, the returned row's Scan reports that error.
 func (t *Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	if t == nil || t.state == nil {
 		return errorRow(ctx, ErrTxClosed)
@@ -80,7 +85,11 @@ func (t *Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 		return errorRow(ctx, err)
 	}
 	t.state.markSuspect()
-	return t.state.sqlTx.QueryRowContext(ctx, query, args...)
+	row := t.state.sqlTx.QueryRowContext(ctx, query, args...)
+	if err := row.Err(); err != nil && t.state.ctx.Err() != nil {
+		return errorRow(ctx, t.state.statementError(err))
+	}
+	return row
 }
 
 func (t *Tx) checkUsable() error {
@@ -120,19 +129,38 @@ func (s *txState) verify() error {
 	s.mu.Lock()
 	broken, suspect := s.broken, s.suspect
 	s.mu.Unlock()
-	// database/sql refuses every statement and the commit once the
-	// transaction's context has ended, so there is nothing left to check.
-	if broken != nil || !suspect || s.ctx.Err() != nil {
+	if broken != nil {
 		return broken
 	}
+	if s.ctx.Err() != nil {
+		return joinContext(s.ctx)
+	}
+	if !suspect {
+		return nil
+	}
 	err := s.dialect.CheckTransaction(s.ctx, s.sqlTx)
-	if err == nil || s.ctx.Err() != nil {
+	if s.ctx.Err() != nil {
+		return joinContext(s.ctx)
+	}
+	if err == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.broken = errors.Join(ErrTxLost, err)
 	return s.broken
+}
+
+// statementError puts the reason a transaction's context ended in place of
+// sql.ErrTxDone, or beside another error.
+func (s *txState) statementError(err error) error {
+	if s.ctx.Err() == nil {
+		return err
+	}
+	if errors.Is(err, sql.ErrTxDone) {
+		return joinContext(s.ctx)
+	}
+	return joinContext(s.ctx, err)
 }
 
 func brokenKind(broken error) ErrorKind {

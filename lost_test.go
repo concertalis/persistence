@@ -38,7 +38,7 @@ func TestTransactionIsCheckedOnlyWhenSuspect(t *testing.T) {
 				return nil
 			})
 			checks := 0
-			dialect := &fakeDialect{name: "fake", check: func(context.Context, Querier) error {
+			dialect := &fakeDialect{name: "fake", check: func(context.Context, *sql.Tx) error {
 				checks++
 				return nil
 			}}
@@ -68,7 +68,7 @@ func TestLostTransactionStopsEverything(t *testing.T) {
 		return nil
 	})
 	observer := &recordingObserver{}
-	dialect := &fakeDialect{name: "fake", check: func(context.Context, Querier) error { return gone }}
+	dialect := &fakeDialect{name: "fake", check: func(context.Context, *sql.Tx) error { return gone }}
 	err := newTestRunner(t, db, dialect, WithObserver(observer)).Run(t.Context(), sql.TxOptions{}, func(ctx context.Context, tx *Tx) error {
 		saveErr := tx.Savepoint(ctx, func(ctx context.Context, inner *Tx) error {
 			_, execErr := inner.ExecContext(ctx, "FAIL")
@@ -81,7 +81,9 @@ func TestLostTransactionStopsEverything(t *testing.T) {
 			t.Errorf("ExecContext = %v, want ErrTxLost", execErr)
 		}
 		queryExpectError(t, tx, ctx, "LATER", ErrTxLost)
-		if scanErr := tx.QueryRowContext(ctx, "LATER").Scan(new(int)); !errors.Is(scanErr, ErrTxLost) {
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if scanErr := tx.QueryRowContext(canceled, "LATER").Scan(new(int)); !errors.Is(scanErr, ErrTxLost) {
 			t.Errorf("QueryRowContext = %v, want ErrTxLost", scanErr)
 		}
 		if nextErr := tx.Savepoint(ctx, func(context.Context, *Tx) error { return nil }); !errors.Is(nextErr, ErrTxLost) {
@@ -109,17 +111,52 @@ func TestLostTransactionStopsEverything(t *testing.T) {
 func TestCheckAfterContextEndedReportsOnlyTheContext(t *testing.T) {
 	t.Parallel()
 	_, db := newFakeDB(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	dialect := &fakeDialect{name: "fake", check: func(checkCtx context.Context, tx Querier) error {
-		cancel()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("shutdown during check")
+	dialect := &fakeDialect{name: "fake", check: func(checkCtx context.Context, tx *sql.Tx) error {
+		cancel(cause)
 		_, err := tx.ExecContext(checkCtx, "CHECK")
 		return err
 	}}
 	err := newTestRunner(t, db, dialect).Run(ctx, sql.TxOptions{}, func(ctx context.Context, tx *Tx) error {
 		_ = tx.QueryRowContext(ctx, "SELECT 1").Scan(new(int))
+		_, err := tx.ExecContext(context.WithoutCancel(ctx), "LATER")
+		assertContextError(t, err, ctx)
 		return nil
 	})
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrTxLost) || errors.Is(err, sql.ErrTxDone) {
 		t.Errorf("Run = %v, want only context.Canceled", err)
+	}
+}
+
+func TestCanceledTransactionRefusesDetachedCalls(t *testing.T) {
+	t.Parallel()
+	fake, db := newFakeDB(t)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	checks := 0
+	dialect := &fakeDialect{check: func(context.Context, *sql.Tx) error {
+		checks++
+		return nil
+	}}
+	err := newTestRunner(t, db, dialect).Run(ctx, sql.TxOptions{}, func(ctx context.Context, tx *Tx) error {
+		_ = tx.QueryRowContext(ctx, "FIRST").Scan(new(int))
+		cancel(errors.New("transaction canceled"))
+		detached := context.WithoutCancel(ctx)
+		_, err := tx.ExecContext(detached, "LATER")
+		assertContextError(t, err, ctx)
+		queryExpectError(t, tx, detached, "LATER", context.Cause(ctx))
+		assertContextError(t, tx.QueryRowContext(detached, "LATER").Scan(new(int)), ctx)
+		assertContextError(t, tx.Savepoint(detached, func(context.Context, *Tx) error {
+			t.Error("savepoint callback ran after cancellation")
+			return nil
+		}), ctx)
+		return nil
+	})
+	assertContextError(t, err, ctx)
+	statements, _, _, _ := fake.snapshot()
+	if checks != 0 || !slices.Equal(statements, []string{"FIRST"}) {
+		t.Errorf("checks = %d, statements = %v; want no checks and only FIRST", checks, statements)
 	}
 }

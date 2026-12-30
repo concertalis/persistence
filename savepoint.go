@@ -31,13 +31,7 @@ func (t *Tx) Savepoint(ctx context.Context, fn func(context.Context, *Tx) error)
 	}
 	s := t.state
 	t.opMu.Lock()
-	s.mu.Lock()
-	err := t.usableLocked()
-	s.mu.Unlock()
-	if err == nil {
-		err = s.verify()
-	}
-	if err != nil {
+	if err := t.checkUsable(); err != nil {
 		t.opMu.Unlock()
 		return err
 	}
@@ -48,7 +42,7 @@ func (t *Tx) Savepoint(ctx context.Context, fn func(context.Context, *Tx) error)
 	s.openDepth = depth
 	outerCtx := s.ctx
 	s.mu.Unlock()
-	_, err = s.sqlTx.ExecContext(outerCtx, "SAVEPOINT "+name)
+	_, err := s.sqlTx.ExecContext(outerCtx, "SAVEPOINT "+name)
 	t.opMu.Unlock()
 	if err != nil {
 		s.mu.Lock()
@@ -57,11 +51,10 @@ func (t *Tx) Savepoint(ctx context.Context, fn func(context.Context, *Tx) error)
 			s.openDepth = t.depth
 		}
 		s.mu.Unlock()
-		return joinContext(outerCtx, err)
+		return s.statementError(err)
 	}
 	child := &Tx{state: s, depth: depth}
 	start := time.Now()
-	t.observeSavepoint(EventSavepointStart, depth, 0, ErrorNone)
 	returned := false
 	defer func() {
 		if returned {
@@ -73,6 +66,7 @@ func (t *Tx) Savepoint(ctx context.Context, fn func(context.Context, *Tx) error)
 			panic(recovered)
 		}
 	}()
+	t.observeSavepoint(EventSavepointStart, depth, 0, ErrorNone)
 	callbackErr := fn(ctx, child)
 	returned = true
 	if callbackErr != nil || ctx.Err() != nil {
@@ -171,7 +165,7 @@ func (t *Tx) abandonSavepoint(child *Tx, depth int, start time.Time, broken erro
 	child.closed = true
 	s.openDepth = t.depth
 	s.mu.Unlock()
-	t.observeSavepoint(EventSavepointRollback, depth, time.Since(start), brokenKind(broken))
+	t.observeSavepoint(EventSavepointRollback, depth, time.Since(start), rollbackErrorKind(nil, s.ctx, ErrorSavepoint, broken))
 	return broken
 }
 

@@ -369,6 +369,30 @@ func TestSavepointReleaseFailureLosesWholeTransaction(t *testing.T) {
 	}
 }
 
+func TestSavepointReleaseFailureAfterRollbackPreventsCommit(t *testing.T) {
+	t.Parallel()
+	fake, db := newFakeDB(t)
+	releaseErr := errors.New("release failed")
+	fake.setExecHook(func(_ context.Context, query string) error {
+		if query == "RELEASE SAVEPOINT sp_1" {
+			return releaseErr
+		}
+		return nil
+	})
+	err := newTestRunner(t, db, nil).Run(t.Context(), sql.TxOptions{}, func(ctx context.Context, tx *Tx) error {
+		undo := errors.New("undo")
+		err := tx.Savepoint(ctx, func(context.Context, *Tx) error { return undo })
+		if !errors.Is(err, undo) || !errors.Is(err, releaseErr) {
+			t.Errorf("Savepoint = %v, want callback and release errors", err)
+		}
+		return nil
+	})
+	_, _, commits, rollbacks := fake.snapshot()
+	if !errors.Is(err, releaseErr) || commits != 0 || rollbacks != 1 {
+		t.Errorf("Run = %v, commits = %d, rollbacks = %d; want release error, no commit and one rollback", err, commits, rollbacks)
+	}
+}
+
 func TestOuterTxAndSecondSavepointRejectedWhileSavepointOpen(t *testing.T) {
 	t.Parallel()
 	fake, db := newFakeDB(t)

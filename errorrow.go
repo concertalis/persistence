@@ -12,11 +12,16 @@ type errorRowKey struct{}
 // export a constructor for a row with an error, so a tiny in-process driver
 // returns the error stored in the context. The short-lived *sql.DB is closed
 // as soon as QueryRowContext has captured the error.
+//
+//nolint:contextcheck // A synthetic row must report its error even without a usable caller context.
 func errorRow(ctx context.Context, err error) *sql.Row {
 	if err == nil {
 		err = ErrTxClosed
 	}
-	rowCtx := context.WithValue(ctx, errorRowKey{}, err)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rowCtx := context.WithValue(context.WithoutCancel(ctx), errorRowKey{}, err)
 	db := sql.OpenDB(errorRowConnector{})
 	row := db.QueryRowContext(rowCtx, "")
 	_ = db.Close()

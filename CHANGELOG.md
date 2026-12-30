@@ -6,6 +6,22 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+### Changed
+
+- **Upgrade:** Update custom dialects to `CheckTransaction(context.Context, *sql.Tx) error` and upgrade the root and adapter modules together. A fresh call context cannot revive a cancelled transaction; run independent cleanup in a separate transaction. Retry only when you can establish that the previous attempt did not commit or that repeating it is safe.
+
+### Added
+
+- `postgres.OpenContext` and `sqlite.OpenContext` accept a startup context. `Open` keeps its previous defaults.
+
+### Fixed
+
+- Cancelled transactions refuse further work, including on SQLite after an implicit rollback. Start observers that exit their goroutine no longer strand a transaction.
+- Callback errors stay reachable by identity. Closed or lost transaction errors reach `Scan` even with a cancelled statement context, and refused options retain any concurrent cancellation.
+- Read-only conformance requires a successful read followed by a rejected insert whose error reaches `Run`.
+
 ## [0.1.1] - 2026-12-24
 
 ### Fixed

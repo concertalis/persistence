@@ -3,7 +3,7 @@
 Transaction runner and `database/sql` adapters for PostgreSQL and SQLite,
 with no mandatory ORM.
 
-> **Status: v0.1.1.** The transaction runner, savepoints, the conformance suite
+> **Status: v0.2.0.** The transaction runner, savepoints, the conformance suite
 > and the SQLite and PostgreSQL adapters work today. There are no migrations,
 > repositories, query builder or ORM.
 >
@@ -28,10 +28,7 @@ Requires Go 1.27 or later.
 
 ## What works
 
-`persistence.NewRunner` starts an explicit transaction for `Run`, `RunValue`
-and `Tx.Savepoint`. Rollback happens on error, panic and `runtime.Goexit`, a
-cancelled context keeps its error and cause, and a failed savepoint rollback
-loses the whole transaction.
+`persistence.NewRunner` validates and stores its dependencies. `Run` starts the transaction, `RunValue` calls `Run`, and `Tx.Savepoint` reuses that transaction. Errors, panics and `runtime.Goexit` trigger rollback. Cancellation preserves the context error and cause when the runner reports failure. A failed savepoint rollback loses the whole transaction.
 
 The importable `conformance` package checks an adapter against its real or fake
 database, including both answers of each declared difference. The

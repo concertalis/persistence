@@ -27,6 +27,8 @@ var errFakeConflict = errors.New("conformance fake conflict")
 type fakeConfig struct {
 	acceptedIsolation       []sql.IsolationLevel
 	readOnly                bool
+	refusesReadOnlyBegin    bool
+	refusesReadOnlyRead     bool
 	readOnlyWrites          bool
 	rollbackNoop            bool
 	ignoreSavepointRollback bool
@@ -68,7 +70,7 @@ func (d fakeDialect) CheckOptions(opts sql.TxOptions) error {
 	return nil
 }
 
-func (d fakeDialect) CheckTransaction(ctx context.Context, tx persistence.Querier) error {
+func (d fakeDialect) CheckTransaction(ctx context.Context, tx *sql.Tx) error {
 	if d.cfg.hidesLostTx {
 		return nil
 	}
@@ -137,6 +139,16 @@ func TestSuiteFindsBrokenFakes(t *testing.T) {
 			mutate:  func(cfg *fakeConfig) { cfg.ignoreSavepointRollback = true },
 		},
 		{
+			name:    "refuses_read_only_begin",
+			subtest: "read_only",
+			mutate:  func(cfg *fakeConfig) { cfg.refusesReadOnlyBegin = true },
+		},
+		{
+			name:    "refuses_read_only_read",
+			subtest: "read_only",
+			mutate:  func(cfg *fakeConfig) { cfg.refusesReadOnlyRead = true },
+		},
+		{
 			name:    "accepts_read_only_and_writes",
 			subtest: "read_only",
 			mutate:  func(cfg *fakeConfig) { cfg.readOnlyWrites = true },
@@ -179,6 +191,10 @@ func TestBrokenFakeSuite(t *testing.T) {
 		cfg.rollbackNoop = true
 	case "ignores_savepoint_rollback":
 		cfg.ignoreSavepointRollback = true
+	case "refuses_read_only_begin":
+		cfg.refusesReadOnlyBegin = true
+	case "refuses_read_only_read":
+		cfg.refusesReadOnlyRead = true
 	case "accepts_read_only_and_writes":
 		cfg.readOnlyWrites = true
 	case "reports_no_conflict":
@@ -362,6 +378,9 @@ func (c *fakeConn) Close() error                        { return nil }
 func (c *fakeConn) Begin() (driver.Tx, error)           { return c.engine.begin(c, driver.TxOptions{}) }
 
 func (c *fakeConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if opts.ReadOnly && c.engine.cfg.refusesReadOnlyBegin {
+		return nil, errors.New("fake refuses to begin read-only transactions")
+	}
 	return c.engine.begin(c, opts)
 }
 
@@ -380,6 +399,9 @@ func (c *fakeConn) ExecContext(ctx context.Context, query string, _ []driver.Nam
 }
 
 func (c *fakeConn) QueryContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if c.engine.cfg.refusesReadOnlyRead && query == "SELECT COUNT(*) FROM conformance_items" {
+		return nil, errors.New("fake refuses the read-only query")
+	}
 	return c.engine.query(ctx, c, query)
 }
 

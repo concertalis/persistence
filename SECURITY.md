@@ -1,6 +1,6 @@
 # Security policy
 
-Persistence supports the `v0.1.x` releases.
+Persistence supports the `v0.2.x` releases.
 
 ## Reporting a vulnerability
 

@@ -30,7 +30,7 @@ type config struct {
 	hasMaxIdle bool
 }
 
-// Option configures a database opened by Open.
+// Option configures a database opened by Open or OpenContext.
 type Option func(*config) error
 
 // WithMaxOpenConns sets the maximum number of open connections. The value
@@ -62,8 +62,20 @@ func WithMaxIdleConns(n int) Option {
 // Open opens a PostgreSQL database from dsn, in URL or key=value form. An
 // invalid DSN returns an error that never contains the password. A connection
 // error is also returned without the password; errors.Is and, for
-// *pgconn.PgError, errors.As still work on it.
+// *pgconn.PgError, errors.As still work on it. The initial ping has a ten-second
+// timeout.
 func Open(dsn string, opts ...Option) (*sql.DB, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
+	defer cancel()
+	return OpenContext(ctx, dsn, opts...)
+}
+
+// OpenContext is Open with a caller-provided context for the initial ping
+// instead of the default timeout.
+func OpenContext(ctx context.Context, dsn string, opts ...Option) (*sql.DB, error) {
+	if ctx == nil {
+		return nil, errors.New("postgres: nil context")
+	}
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("postgres: empty DSN")
 	}
@@ -83,8 +95,6 @@ func Open(dsn string, opts ...Option) (*sql.DB, error) {
 	if cfg.hasMaxIdle {
 		db.SetMaxIdleConns(cfg.maxIdle)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
-	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, sanitizeError(err, connConfig.Password)
@@ -115,7 +125,7 @@ func (postgresDialect) CheckOptions(opts sql.TxOptions) error {
 
 // CheckTransaction has nothing to check: after a failed statement PostgreSQL
 // refuses every later statement and the commit.
-func (postgresDialect) CheckTransaction(context.Context, persistence.Querier) error { return nil }
+func (postgresDialect) CheckTransaction(context.Context, *sql.Tx) error { return nil }
 
 func (postgresDialect) IsConflict(err error) bool {
 	var pgErr *pgconn.PgError

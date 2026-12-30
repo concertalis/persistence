@@ -234,7 +234,7 @@ func (emptyRows) Next(dest []driver.Value) error { return io.EOF }
 
 type fakeDialect struct {
 	checkErr  error
-	check     func(context.Context, Querier) error
+	check     func(context.Context, *sql.Tx) error
 	name      string
 	checkOpts []sql.TxOptions
 	conflicts []error
@@ -252,7 +252,7 @@ func (d *fakeDialect) CheckOptions(opts sql.TxOptions) error {
 	return d.checkErr
 }
 
-func (d *fakeDialect) CheckTransaction(ctx context.Context, tx Querier) error {
+func (d *fakeDialect) CheckTransaction(ctx context.Context, tx *sql.Tx) error {
 	if d.check == nil {
 		return nil
 	}

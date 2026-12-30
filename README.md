@@ -3,7 +3,7 @@
 Transaction runner and `database/sql` adapters for PostgreSQL and SQLite, with
 no mandatory ORM.
 
-> **Status: v0.1.1.** The transaction runner, savepoints, the conformance suite
+> **Status: v0.2.0.** The transaction runner, savepoints, the conformance suite
 > and the SQLite and PostgreSQL adapters work today. There are no migrations,
 > repositories, query builder or ORM.
 >
@@ -16,8 +16,8 @@ no mandatory ORM.
 Add the adapter you need; it brings the transaction runner with it:
 
 ```text
-go get github.com/concertalis/persistence/sqlite@v0.1.1
-go get github.com/concertalis/persistence/postgres@v0.1.1
+go get github.com/concertalis/persistence/sqlite@v0.2.0
+go get github.com/concertalis/persistence/postgres@v0.2.0
 ```
 
 ## Modules
